@@ -1103,7 +1103,7 @@ static void dump_efuse(spdio_t *io, uint32_t id, const char *fn) {
 	else if ((id ^ 0x98180000) >> 16 == 0) n = 64;
 	else ERR_EXIT("dump_efuse: unknown chip\n");
 
-	encode_msg(io, 0x6566, NULL, 0);
+	encode_msg(io, 0x6566, NULL, 0); // "ef"
 	send_msg(io);
 	ret = recv_msg(io);
 	if ((ret = recv_type(io)) != BSL_REP_READ_FLASH)
@@ -1137,6 +1137,96 @@ static void dump_efuse(spdio_t *io, uint32_t id, const char *fn) {
 		if (fwrite(io->raw_buf + 4, 1, n * 4, fo) != n * 4)
 			ERR_EXIT("fwrite(dump) failed\n");
 		fclose(fo);
+	}
+}
+
+static const char *nand_vendor_list =
+#define X(id, name) id name "\0"
+X("\x2c", "Micron")
+X("\x98", "Toshiba")
+X("\xa1", "Fudan")
+X("\xad", "Hynix")
+X("\xba", "Zetta")
+X("\xc2", "MXIC")
+X("\xc8", "GigaDevice / ESMT")
+X("\xcd", "Foresee")
+X("\xe5", "Dosilicon")
+X("\xec", "Samsung")
+X("\xef", "Winbond")
+#undef X
+;
+
+static const char* nand_getvendor(unsigned id1) {
+	const uint8_t *p = (uint8_t*)nand_vendor_list;
+	unsigned a;
+	while ((a = *p++)) {
+		if (a == id1) return (char*)p;
+		p += strlen((char*)p + 1) + 2;
+	}
+	return NULL;
+}
+
+static const char *nand_flash_list =
+#define X(id, name) id name "\0"
+	// spi
+	X("\xa1\xa5", "Fudan FM25LS01")
+	X("\xa1\xb1", "Fudan FM25LG01B")
+	X("\xc2\x90", "MXIC MX35UF1G14AC")
+	X("\xc8\x11", "ESMT F50D1G41LB")
+	X("\xc8\x21", "GigaDevice GD5F1GQ5RExxH")
+	X("\xc8\x41", "GigaDevice GD5F1GQ5RExxG")
+	X("\xc8\x81", "GigaDevice GD5F1GM7RExxG")
+	X("\xc8\xc1", "GigaDevice GD5F1GQ4RExxG")
+	X("\xcd\x61", "Foresee F35UQA001G")
+	X("\xe5\x21", "Dosilicon DS35X1GA")
+	// parallel
+	X("\x98\xba", "Toshiba TC58NYG1")
+#undef X
+;
+
+static const char* nand_getname(const uint8_t *id) {
+	const uint8_t *p = (uint8_t*)nand_flash_list;
+	unsigned id1 = id[0], id2 = id[1], a;
+	if (id1 == 0xe0) id1 = 0xef;
+	while ((a = *p)) {
+		if (a == id1 && p[1] == id2)
+			return (char*)p + 2;
+		p += strlen((char*)p + 2) + 3;
+	}
+	return NULL;
+}
+
+static void read_nandid(spdio_t *io) {
+	unsigned i, n, nand_type; int ret;
+	const char *s;
+	uint8_t *nandid;
+
+	encode_msg(io, 0x6e69, NULL, 0); // "ni"
+	send_msg(io);
+	ret = recv_msg(io);
+	if ((ret = recv_type(io)) != BSL_REP_READ_FLASH)
+		ERR_EXIT("unexpected response (0x%04x)\n", ret);
+
+	n = READ16_BE(io->raw_buf + 2) - 2;
+	if (n - 2 > 6)
+		ERR_EXIT("unexpected size (0x%04x)\n", n);
+
+	nand_type = io->raw_buf[5];
+	nandid = io->raw_buf + 6;
+	printf("NAND: type = %s\n", nand_type ? "spi" : "parallel");
+	{
+		// ID as in the NAND config table from the firmware
+		int swap = nand_type != 0;
+		printf("NAND: id = 0x%02x%02x (", nandid[swap], nandid[swap ^ 1]);
+	}
+	for (i = 0; i < n; i++) printf("%02x", nandid[i]);
+	printf(")\n");
+
+	s = nand_getname(nandid);
+	if (s) printf("NAND: name = %s\n", s);
+	else {
+		s = nand_getvendor(*nandid);
+		if (s) printf("NAND: vendor = %s\n", s);
 	}
 }
 
@@ -1503,6 +1593,12 @@ int main(int argc, char **argv) {
 			if (argc <= 2) ERR_EXIT("bad command\n");
 			dump_efuse(io, chip_id, argv[2]);
 			argc -= 2; argv += 2;
+
+		} else if (!strcmp(argv[1], "nandid")) {
+			if ((chip_id ^ 0x98180000) >> 16)
+				ERR_EXIT("supported only for UMS9117 with custom FDL\n");
+			read_nandid(io);
+			argc -= 1; argv += 1;
 
 		} else if (!strcmp(argv[1], "disable_transcode")) {
 			encode_msg(io, BSL_CMD_DISABLE_TRANSCODE, NULL, 0);

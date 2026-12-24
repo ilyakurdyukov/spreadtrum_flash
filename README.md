@@ -132,6 +132,12 @@ The firmware can be read if you have compatible FDL1/FDL2 binaries. If you don't
 	read_flash 0x80000004 0 auto user.bin
 ```
 
+* You can use `t117_fdl1.bin` to obtain the NAND type and chip ID.
+
+```
+./spd_dump fdl t117_fdl1.bin 0x6200 nandid
+```
+
 ### Using the tool on Linux without sudo
 
 If you create `/etc/udev/rules.d/80-spd-mtk.rules` with these lines:

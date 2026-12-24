@@ -2,6 +2,7 @@
 #include "cmd_def.h"
 #include "packet.h"
 #include "channel.h"
+#include "nand.h"
 
 #if WITH_EFUSE
 #include "efuse.h"
@@ -130,6 +131,39 @@ static int read_efuse(uint8_t *pkt) {
 }
 #endif
 
+static int read_nandid(uint8_t *pkt) {
+	unsigned len = READ16_BE(pkt + 2);
+	unsigned n;
+	uint8_t nand_id[8];
+
+	if (len == 2) {
+		if (pkt[4] >> 2 | pkt[5] >> 3)
+			return BSL_REP_INVALID_CMD;
+		nand_cs = pkt[4];
+		nand_type = pkt[5];
+	} else if (!len) {
+		nand_cs = 0;
+		nand_type = (MEM1(0x402e002c) & 3) == 2 ? 3 : 0; // spi / parallel
+	} else return BSL_REP_INVALID_CMD;
+
+	pkt = dl_send_buf();
+	WRITE16_BE(pkt, BSL_REP_READ_FLASH);
+
+	nand_init();
+	if (nand_reset())
+		return BSL_REP_OPERATION_FAILED;
+	if (nand_readid(nand_id))
+		return BSL_REP_OPERATION_FAILED;
+
+	pkt[4] = nand_cs;
+	pkt[5] = nand_type;
+	n = nand_type == 3 ? 2 : 8;
+	memcpy(pkt + 6, nand_id, n);
+	WRITE16_BE(pkt + 2, n + 2);
+	dl_send_packet(pkt);
+	return 0;
+}
+
 void dl_main(void) {
 	uint8_t *pkt;
 #if 0
@@ -217,6 +251,10 @@ void dl_main(void) {
 			ret = read_efuse(pkt);
 			break;
 #endif
+
+		case 0x6e69: // "ni"
+			ret = read_nandid(pkt);
+			break;
 
 		default:
 			ret = BSL_REP_UNKNOWN_CMD;
